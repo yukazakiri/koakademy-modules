@@ -1,6 +1,6 @@
 {
     "schema": 1,
-    "generated_at": "2026-11-25T03:14:24Z",
+    "generated_at": "2026-12-04T15:24:25Z",
     "modules": [
         {
             "name": "Announcement",
@@ -454,8 +454,8 @@
             "name": "LibrarySystem",
             "alias": "library-system",
             "composer_package": "koakademy/library-system",
-            "version": "1.5.0",
-            "description": "Library catalogue, borrowing, research papers, and rights-cleared digital editions.",
+            "version": "1.6.0",
+            "description": "Integrated Library System with copy-level inventory, QR/barcode circulation desk, configurable policies and fines, holds and FIFO waitlists, patron My Library portal, research repository, upgraded PDF.js reader with study notes, course reading lists, cataloging tools, and Sanctum Mobile API.",
             "author": "KoAkademy contributors",
             "license": "AGPL-3.0-or-later",
             "requires": {
@@ -473,6 +473,17 @@
             "repository": "https://github.com/yukazakiri/koakademy-module-library-system",
             "homepage": "https://github.com/yukazakiri/koakademy-module-library-system",
             "versions": [
+                {
+                    "version": "1.6.0",
+                    "asset_url": "https://github.com/yukazakiri/koakademy-module-library-system/archive/bac89f61846f4f84a44154ec3a952fcb57204760.zip",
+                    "sha256": "d20becd27a54f286786e45dd2d2e653425c24aa3cf156d60533f58e921c4c3d0",
+                    "released_at": "2026-12-04T13:37:33Z",
+                    "requires": {
+                        "core": ">=1.29.0",
+                        "php": ">=8.5.12 <8.6"
+                    },
+                    "source_ref": "bac89f61846f4f84a44154ec3a952fcb57204760"
+                },
                 {
                     "version": "1.5.0",
                     "asset_url": "https://github.com/yukazakiri/koakademy-module-library-system/archive/8bce013a159d95879b6aa40a218edd67eae7e669.zip",
@@ -704,9 +715,9 @@
             ]
         }
     ],
-    "packages_sha256": "ca9e301337660c9ab0fe3e73be3281a1b9341ccc5b830b017b8c23ab1dad85e1",
+    "packages_sha256": "d215701596070a63846db4a98c4387dc74afd2711d4500beefd425577df48456",
     "signature": {
         "algorithm": "ed25519",
-        "value": "ucINJvLKdx1_HuawXQ1oDIGH9oF3Dm7JRDCjTGQWyAWI1lToWvZwMfXWgLc6Zxlk0rHB4VyzhiZM5XmpuGhIAg"
+        "value": "jg2A4xse19KytJkeDmw7YfzYM-XzkEGwcDjBofItMVSHkLQmi1WZkJrUXeLfGOSthwqsQHsznR7ONwtZ1Y_tBA"
     }
 }
