@@ -7,7 +7,11 @@ $publicPath = $argv[2] ?? __DIR__.'/../registry-public-key.txt';
 $packagesPath = $argv[3] ?? dirname($registryPath).'/packages.json';
 
 $payload = json_decode((string) file_get_contents($registryPath), true, 512, JSON_THROW_ON_ERROR);
-$publicKey = base64UrlDecode(trim((string) file_get_contents($publicPath)));
+$rawPublicKey = (string) file_get_contents($publicPath);
+if (str_starts_with($rawPublicKey, "\xEF\xBB\xBF")) {
+    $rawPublicKey = substr($rawPublicKey, 3);
+}
+$publicKey = base64UrlDecode(trim($rawPublicKey));
 $signature = $payload['signature']['value'] ?? null;
 
 if (($payload['schema'] ?? null) !== 1 || ! is_array($payload['modules'] ?? null)) {

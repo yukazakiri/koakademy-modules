@@ -21,7 +21,11 @@ if (! is_file($packagesPath)) {
 $payload['packages_sha256'] = hash_file('sha256', $packagesPath);
 $payload = sortAssociativeKeysRecursively($payload);
 
-$privateKey = base64UrlDecode(trim((string) file_get_contents($privatePath)));
+$rawPrivateKey = (string) file_get_contents($privatePath);
+if (str_starts_with($rawPrivateKey, "\xEF\xBB\xBF")) {
+    $rawPrivateKey = substr($rawPrivateKey, 3);
+}
+$privateKey = base64UrlDecode(trim($rawPrivateKey));
 
 if ($privateKey === false || strlen($privateKey) !== SODIUM_CRYPTO_SIGN_SECRETKEYBYTES) {
     throw new RuntimeException('The registry private key is invalid.');
