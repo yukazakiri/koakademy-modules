@@ -1,6 +1,56 @@
 {
     "packages": {
         "koakademy/announcement": {
+            "1.2.0": {
+                "name": "koakademy/announcement",
+                "version": "1.2.0",
+                "type": "library",
+                "dist": {
+                    "type": "zip",
+                    "url": "https://github.com/yukazakiri/koakademy-module-announcement/archive/48f6582b5efc36cca604bcdca1039d9c506c4fc9.zip",
+                    "shasum": "b44d1e6f2df282d0a7d19ff58624a1a1c2d970f4"
+                },
+                "source": {
+                    "type": "git",
+                    "url": "https://github.com/yukazakiri/koakademy-module-announcement.git",
+                    "reference": "48f6582b5efc36cca604bcdca1039d9c506c4fc9"
+                },
+                "require": {
+                    "php": ">=8.5.12 <8.6",
+                    "filament/filament": "^5.0",
+                    "laravel/framework": "^13.0",
+                    "nwidart/laravel-modules": "^13.0",
+                    "spatie/laravel-permission": "^6.21",
+                    "coolsam/modules": "^5.0",
+                    "inertiajs/inertia-laravel": "^3.0"
+                },
+                "autoload": {
+                    "psr-4": {
+                        "Modules\\Announcement\\": "app/",
+                        "Modules\\Announcement\\Database\\Factories\\": "database/factories/",
+                        "Modules\\Announcement\\Database\\Seeders\\": "database/seeders/"
+                    }
+                },
+                "extra": {
+                    "laravel": {
+                        "providers": [
+                            "Modules\\Announcement\\Providers\\AnnouncementServiceProvider"
+                        ]
+                    }
+                },
+                "description": "School-wide announcements for administrators and portal users.",
+                "license": "AGPL-3.0-or-later",
+                "authors": [
+                    {
+                        "name": "KoAkademy contributors"
+                    }
+                ],
+                "homepage": "https://github.com/yukazakiri/koakademy-module-announcement",
+                "support": {
+                    "issues": "https://github.com/yukazakiri/koakademy-module-announcement/issues",
+                    "source": "https://github.com/yukazakiri/koakademy-module-announcement"
+                }
+            },
             "1.1.0": {
                 "name": "koakademy/announcement",
                 "version": "1.1.0",
@@ -1222,6 +1272,60 @@
             }
         },
         "koakademy/library-system": {
+            "1.7.0": {
+                "name": "koakademy/library-system",
+                "version": "1.7.0",
+                "type": "library",
+                "dist": {
+                    "type": "zip",
+                    "url": "https://github.com/yukazakiri/koakademy-module-library-system/archive/878e1d06541d1b8a1ea7d3e067d30af0d6e84a87.zip",
+                    "shasum": "9cf7849111ace27d5f26b249afb3e0bb19af5ba9"
+                },
+                "source": {
+                    "type": "git",
+                    "url": "https://github.com/yukazakiri/koakademy-module-library-system.git",
+                    "reference": "878e1d06541d1b8a1ea7d3e067d30af0d6e84a87"
+                },
+                "require": {
+                    "php": ">=8.5.12 <8.6",
+                    "filament/filament": "^5.0",
+                    "laravel/framework": "^13.0",
+                    "nwidart/laravel-modules": "^13.0",
+                    "spatie/laravel-tags": "^4.10",
+                    "coolsam/modules": "^5.0",
+                    "inertiajs/inertia-laravel": "^3.0",
+                    "smalot/pdfparser": "^2.12"
+                },
+                "autoload": {
+                    "psr-4": {
+                        "Modules\\LibrarySystem\\": "app/",
+                        "Modules\\LibrarySystem\\Database\\Factories\\": "database/factories/",
+                        "Modules\\LibrarySystem\\Database\\Seeders\\": "database/seeders/"
+                    }
+                },
+                "extra": {
+                    "laravel": {
+                        "providers": [
+                            "Modules\\LibrarySystem\\Providers\\LibrarySystemServiceProvider"
+                        ]
+                    }
+                },
+                "description": "Library catalogue, borrowing, research papers, and rights-cleared digital editions.",
+                "license": "AGPL-3.0-or-later",
+                "authors": [
+                    {
+                        "name": "KoAkademy contributors"
+                    }
+                ],
+                "homepage": "https://github.com/yukazakiri/koakademy-module-library-system",
+                "support": {
+                    "issues": "https://github.com/yukazakiri/koakademy-module-library-system/issues",
+                    "source": "https://github.com/yukazakiri/koakademy-module-library-system"
+                },
+                "suggest": {
+                    "laravel/ai": "Enables structured Laravel AI cataloging (author, category, abstract) and copyright decisioning for uploaded eBook PDFs."
+                }
+            },
             "1.6.0": {
                 "name": "koakademy/library-system",
                 "version": "1.6.0",

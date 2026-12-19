@@ -1,12 +1,12 @@
 {
     "schema": 1,
-    "generated_at": "2026-12-04T15:24:25Z",
+    "generated_at": "2026-12-19T04:27:05Z",
     "modules": [
         {
             "name": "Announcement",
             "alias": "announcement",
             "composer_package": "koakademy/announcement",
-            "version": "1.1.0",
+            "version": "1.2.0",
             "description": "School-wide announcements for administrators and portal users.",
             "author": "KoAkademy contributors",
             "license": "AGPL-3.0-or-later",
@@ -25,6 +25,17 @@
             "repository": "https://github.com/yukazakiri/koakademy-module-announcement",
             "homepage": "https://github.com/yukazakiri/koakademy-module-announcement",
             "versions": [
+                {
+                    "version": "1.2.0",
+                    "asset_url": "https://github.com/yukazakiri/koakademy-module-announcement/archive/48f6582b5efc36cca604bcdca1039d9c506c4fc9.zip",
+                    "sha256": "2eefd3765f769c6b5f75d8269b8c8eca981c53dc974f0cfed5bc721b6b01dd65",
+                    "released_at": "2026-12-16T07:22:35Z",
+                    "requires": {
+                        "core": ">=1.29.0",
+                        "php": ">=8.5.12 <8.6"
+                    },
+                    "source_ref": "48f6582b5efc36cca604bcdca1039d9c506c4fc9"
+                },
                 {
                     "version": "1.1.0",
                     "asset_url": "https://github.com/yukazakiri/koakademy-module-announcement/archive/946922b8306bea6fa204f664441e4c5d46f178a7.zip",
@@ -454,7 +465,7 @@
             "name": "LibrarySystem",
             "alias": "library-system",
             "composer_package": "koakademy/library-system",
-            "version": "1.6.0",
+            "version": "1.7.0",
             "description": "Integrated Library System with copy-level inventory, QR/barcode circulation desk, configurable policies and fines, holds and FIFO waitlists, patron My Library portal, research repository, upgraded PDF.js reader with study notes, course reading lists, cataloging tools, and Sanctum Mobile API.",
             "author": "KoAkademy contributors",
             "license": "AGPL-3.0-or-later",
@@ -473,6 +484,17 @@
             "repository": "https://github.com/yukazakiri/koakademy-module-library-system",
             "homepage": "https://github.com/yukazakiri/koakademy-module-library-system",
             "versions": [
+                {
+                    "version": "1.7.0",
+                    "asset_url": "https://github.com/yukazakiri/koakademy-module-library-system/archive/878e1d06541d1b8a1ea7d3e067d30af0d6e84a87.zip",
+                    "sha256": "df9e3de3f24d1095372f751c7224397acfee586bf692fe800656c1eb40974ac2",
+                    "released_at": "2026-12-15T00:03:24Z",
+                    "requires": {
+                        "core": ">=1.29.0",
+                        "php": ">=8.5.12 <8.6"
+                    },
+                    "source_ref": "878e1d06541d1b8a1ea7d3e067d30af0d6e84a87"
+                },
                 {
                     "version": "1.6.0",
                     "asset_url": "https://github.com/yukazakiri/koakademy-module-library-system/archive/bac89f61846f4f84a44154ec3a952fcb57204760.zip",
@@ -714,10 +736,5 @@
                 }
             ]
         }
-    ],
-    "packages_sha256": "d215701596070a63846db4a98c4387dc74afd2711d4500beefd425577df48456",
-    "signature": {
-        "algorithm": "ed25519",
-        "value": "jg2A4xse19KytJkeDmw7YfzYM-XzkEGwcDjBofItMVSHkLQmi1WZkJrUXeLfGOSthwqsQHsznR7ONwtZ1Y_tBA"
-    }
+    ]
 }
