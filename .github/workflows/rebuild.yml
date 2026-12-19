@@ -4,6 +4,11 @@ on:
     schedule:
         - cron: '0 0 * * *'
     workflow_dispatch:
+        inputs:
+            module:
+                description: Optional repository URL, owner/repo, slug, or alias to rebuild.
+                required: false
+                type: string
     repository_dispatch:
         types: [module-released]
 
@@ -15,16 +20,105 @@ concurrency:
     cancel-in-progress: false
 
 jobs:
-    rebuild:
+    prepare:
         runs-on: ubuntu-latest
-        timeout-minutes: 15
+        timeout-minutes: 5
+        outputs:
+            matrix: ${{ steps.select.outputs.matrix }}
+            has_modules: ${{ steps.select.outputs.has_modules }}
+        steps:
+            - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+              with:
+                  token: ${{ secrets.REGISTRY_BOT_TOKEN || github.token }}
+                  persist-credentials: false
+
+            - name: Select target modules
+              id: select
+              env:
+                  EVENT_NAME: ${{ github.event_name }}
+                  DISPATCH_REPOSITORY: ${{ github.event.client_payload.repository }}
+                  INPUT_MODULE: ${{ inputs.module }}
+              run: |
+                  python3 - <<'PY'
+                  import json
+                  import os
+                  import re
+                  from urllib.parse import urlparse
+
+                  def normalize(value: str) -> str:
+                      value = value.strip().rstrip('/')
+                      return re.sub(r'\.git$', '', value, flags=re.IGNORECASE)
+
+                  with open('modules.json', 'r', encoding='utf-8') as f:
+                      config = json.load(f)
+
+                  event_name = os.environ.get('EVENT_NAME', '')
+                  filter_raw = ''
+                  if event_name == 'repository_dispatch':
+                      filter_raw = normalize(os.environ.get('DISPATCH_REPOSITORY', ''))
+                      if not filter_raw:
+                          raise SystemExit('repository_dispatch payload is missing client_payload.repository.')
+                  elif event_name == 'workflow_dispatch':
+                      filter_raw = normalize(os.environ.get('INPUT_MODULE', ''))
+
+                  filter_lower = filter_raw.lower()
+                  include = []
+
+                  for entry in config.get('modules', []):
+                      repo_url = normalize(entry['repository'])
+                      parts = [p for p in urlparse(repo_url).path.split('/') if p]
+                      if len(parts) < 2:
+                          raise SystemExit(f'Invalid repository URL in modules.json: {repo_url}')
+                      owner, repo_name = parts[-2], parts[-1]
+                      owner_repo = f'{owner}/{repo_name}'
+                      slug = re.sub(r'^koakademy-module-', '', repo_name.lower())
+                      slug = re.sub(r'[^a-z0-9-]+', '-', slug).strip('-') or repo_name.lower()
+
+                      if filter_lower:
+                          candidates = {
+                              repo_url.lower(),
+                              owner_repo.lower(),
+                              repo_name.lower(),
+                              slug,
+                          }
+                          if filter_lower not in candidates:
+                              continue
+
+                      include.append({
+                          'repository': repo_url,
+                          'owner_repo': owner_repo,
+                          'slug': slug,
+                      })
+
+                  if event_name == 'repository_dispatch' and not include:
+                      raise SystemExit(f'No module in modules.json matched repository_dispatch [{filter_raw}].')
+                  if event_name == 'workflow_dispatch' and filter_lower and not include:
+                      raise SystemExit(f'No module in modules.json matched input [{filter_raw}].')
+
+                  matrix_json = json.dumps({'include': include}, separators=(',', ':'))
+                  has_modules = 'true' if include else 'false'
+                  with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as out:
+                      out.write(f'matrix={matrix_json}\n')
+                      out.write(f'has_modules={has_modules}\n')
+                  PY
+
+    rebuild:
+        needs: prepare
+        if: ${{ needs.prepare.outputs.has_modules == 'true' }}
+        runs-on: ubuntu-latest
+        timeout-minutes: 20
         permissions:
             contents: write
             pull-requests: write
+        strategy:
+            max-parallel: 1
+            fail-fast: false
+            matrix: ${{ fromJson(needs.prepare.outputs.matrix) }}
 
         steps:
             - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
               with:
+                  token: ${{ secrets.REGISTRY_BOT_TOKEN || github.token }}
                   persist-credentials: false
 
             - uses: shivammathur/setup-php@f3e473d116dcccaddc5834248c87452386958240 # 2.37.2
@@ -34,56 +128,223 @@ jobs:
                   coverage: none
                   tools: composer:v2
 
-            - name: Preserve releases already awaiting review
-              id: pending
-              env:
-                  GH_TOKEN: ${{ github.token }}
-              run: |
-                  count="$(gh pr list --head chore/registry-rebuild --state open --json number --jq 'length')"
-                  if [ "$count" -gt 0 ]; then
-                      echo "exists=true" >> "$GITHUB_OUTPUT"
-                      echo "A generated release PR is awaiting review; its artifacts will not be overwritten."
-                  fi
-
             - name: Install registry tooling
-              if: steps.pending.outputs.exists != 'true'
               run: composer install --no-dev --no-interaction --prefer-dist --no-progress
 
-            - name: Rebuild registry from module releases
-              if: steps.pending.outputs.exists != 'true'
-              run: php scripts/rebuild-registry.php
+            - name: Inspect existing open PR for this module
+              id: existing
               env:
-                  GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-
-            - name: Validate registry
-              if: steps.pending.outputs.exists != 'true'
-              run: php scripts/validate-registry.php
-
-            - name: Detect changes
-              id: diff
-              if: steps.pending.outputs.exists != 'true'
+                  GH_TOKEN: ${{ secrets.REGISTRY_BOT_TOKEN || github.token }}
+                  HAS_BOT_TOKEN_RAW: ${{ secrets.REGISTRY_BOT_TOKEN != '' }}
+                  BRANCH_NAME: chore/registry-rebuild-${{ matrix.slug }}
+                  REPO_SLUG: ${{ github.repository }}
               run: |
-                  if git diff --quiet -- registry.json packages.json; then
-                      echo "changed=false" >> "$GITHUB_OUTPUT"
+                  set -euo pipefail
+                  if [ "${HAS_BOT_TOKEN_RAW}" = "true" ]; then
+                      echo "has_bot_token=true" >> "$GITHUB_OUTPUT"
                   else
-                      echo "changed=true" >> "$GITHUB_OUTPUT"
+                      echo "has_bot_token=false" >> "$GITHUB_OUTPUT"
                   fi
 
-            - name: Open pull request
-              if: steps.diff.outputs.changed == 'true'
+                  pr_json="$(gh pr list --repo "$REPO_SLUG" --head "$BRANCH_NAME" --state open --json number,headRefOid --limit 1)"
+                  pr_number="$(printf '%s' "$pr_json" | jq -r '.[0].number // ""')"
+                  pr_head_oid="$(printf '%s' "$pr_json" | jq -r '.[0].headRefOid // ""')"
+
+                  preserve_existing="false"
+                  if [ -n "$pr_number" ]; then
+                      non_bot_commits="$(gh api "repos/${REPO_SLUG}/pulls/${pr_number}/commits?per_page=100" --jq '[.[] | select((.commit.author.email != "41898282+github-actions[bot]@users.noreply.github.com") or ((.commit.message | startswith("chore(registry): rebuild")) | not))] | length')"
+                      if [ "$non_bot_commits" -gt 0 ]; then
+                          preserve_existing="true"
+                      fi
+
+                      has_signature="$(gh api "repos/${REPO_SLUG}/contents/registry.json?ref=${pr_head_oid}" -H "Accept: application/vnd.github.raw" | jq -r 'has("signature")')"
+                      if [ "$has_signature" = "true" ]; then
+                          preserve_existing="true"
+                      fi
+
+                      if [ "$preserve_existing" = "true" ]; then
+                          echo "Existing PR #${pr_number} on ${BRANCH_NAME} has maintainer/signed commits; preserving it untouched."
+                      else
+                          echo "Existing bot-owned unsigned PR #${pr_number} on ${BRANCH_NAME} may be updated or re-evaluated."
+                      fi
+                  fi
+
+                  echo "pr_number=${pr_number}" >> "$GITHUB_OUTPUT"
+                  echo "preserve_existing=${preserve_existing}" >> "$GITHUB_OUTPUT"
+
+            - name: Wait for Packagist and tag CI on repository_dispatch
+              if: ${{ github.event_name == 'repository_dispatch' && steps.existing.outputs.preserve_existing != 'true' }}
+              env:
+                  GITHUB_TOKEN: ${{ secrets.REGISTRY_BOT_TOKEN || github.token }}
+                  TARGET_REPOSITORY: ${{ matrix.repository }}
+                  TARGET_OWNER_REPO: ${{ matrix.owner_repo }}
+                  EXISTING_PR_NUMBER: ${{ steps.existing.outputs.pr_number }}
+              run: |
+                  php -r '
+                  require_once "scripts/rebuild-registry.php";
+                  [$owner, $repo] = explode("/", (string) getenv("TARGET_OWNER_REPO"), 2);
+                  $release = latestRelease($owner, $repo);
+                  $tag = $release["tag"];
+                  $version = preg_replace("/^v(?=\d)/i", "", $tag) ?? $tag;
+                  $sourceRef = $release["source_ref"];
+
+                  $composerPackage = null;
+                  $alreadyListed = false;
+                  foreach (readJson("registry.json")["modules"] ?? [] as $existing) {
+                      if (strcasecmp((string) ($existing["repository"] ?? ""), (string) getenv("TARGET_REPOSITORY")) === 0) {
+                          $composerPackage = (string) ($existing["composer_package"] ?? "");
+                          foreach ($existing["versions"] ?? [] as $known) {
+                              if (($known["version"] ?? null) === $version) {
+                                  $alreadyListed = true;
+                              }
+                          }
+                          break;
+                      }
+                  }
+
+                  if ($composerPackage === null || $composerPackage === "") {
+                      $manifestResp = apiGet("/repos/{$owner}/{$repo}/contents/module.json?ref={$sourceRef}");
+                      if (is_array($manifestResp) && is_string($manifestResp["content"] ?? null)) {
+                          $decoded = json_decode((string) base64_decode($manifestResp["content"], true), true);
+                          if (is_array($decoded) && is_string($decoded["composer_package"] ?? null)) {
+                              $composerPackage = $decoded["composer_package"];
+                          }
+                      }
+                  }
+
+                  if ($alreadyListed && getenv("EXISTING_PR_NUMBER") === "") {
+                      fwrite(STDOUT, "Release {$version} is already in registry.json; skipping poll.\n");
+                      exit(0);
+                  }
+
+                  $maxAttempts = 12;
+                  for ($attempt = 1; $attempt <= $maxAttempts; $attempt++) {
+                      $packagistReady = false;
+                      if ($composerPackage !== null && $composerPackage !== "") {
+                          try {
+                              $pkg = packagistGet($composerPackage);
+                              $versions = is_array($pkg["package"]["versions"] ?? null) ? $pkg["package"]["versions"] : [];
+                              $entry = $versions[$version] ?? $versions["v".$version] ?? null;
+                              $packagistReady = is_array($entry) && (($entry["source"]["reference"] ?? null) === $sourceRef);
+                          } catch (Throwable $e) {
+                              $packagistReady = false;
+                          }
+                      }
+
+                      $checks = apiGet("/repos/{$owner}/{$repo}/commits/{$sourceRef}/check-runs?per_page=100");
+                      $checkRuns = is_array($checks["check_runs"] ?? null) ? $checks["check_runs"] : [];
+                      $status = apiGet("/repos/{$owner}/{$repo}/commits/{$sourceRef}/status");
+                      $statuses = is_array($status["statuses"] ?? null) ? $status["statuses"] : [];
+
+                      $ciSettled = false;
+                      if ($checkRuns !== [] || $statuses !== []) {
+                          $anyPending = false;
+                          foreach ($checkRuns as $run) {
+                              if (($run["status"] ?? null) !== "completed") {
+                                  $anyPending = true;
+                                  break;
+                              }
+                          }
+                          if (! $anyPending && $statuses !== [] && ($status["state"] ?? null) === "pending") {
+                              $anyPending = true;
+                          }
+                          $ciSettled = ! $anyPending;
+                      }
+
+                      fwrite(STDOUT, "Poll {$attempt}/{$maxAttempts} for {$owner}/{$repo}@{$tag}: packagistReady=" . ($packagistReady ? "true" : "false") . ", ciSettled=" . ($ciSettled ? "true" : "false") . "\n");
+                      if ($packagistReady && $ciSettled) {
+                          break;
+                      }
+                      if ($attempt < $maxAttempts) {
+                          sleep(30);
+                      }
+                  }
+                  '
+
+            - name: Rebuild module entry
+              if: ${{ steps.existing.outputs.preserve_existing != 'true' }}
+              env:
+                  GITHUB_TOKEN: ${{ secrets.REGISTRY_BOT_TOKEN || github.token }}
+                  SUMMARY_PATH: ${{ runner.temp }}/rebuild-summary.json
+              run: php scripts/rebuild-registry.php --module="${{ matrix.repository }}" --summary-json="${SUMMARY_PATH}"
+
+            - name: Validate registry
+              if: ${{ steps.existing.outputs.preserve_existing != 'true' }}
+              run: php scripts/validate-registry.php
+
+            - name: Detect changes and summarize module
+              id: diff
+              if: ${{ steps.existing.outputs.preserve_existing != 'true' }}
+              env:
+                  SUMMARY_PATH: ${{ runner.temp }}/rebuild-summary.json
+              run: |
+                  set -euo pipefail
+                  if git diff --quiet -- registry.json packages.json; then
+                      echo "changed=false" >> "$GITHUB_OUTPUT"
+                      exit 0
+                  fi
+
+                  echo "changed=true" >> "$GITHUB_OUTPUT"
+                  php -r '
+                  $summary = json_decode((string) file_get_contents((string) getenv("SUMMARY_PATH")), true, 512, JSON_THROW_ON_ERROR);
+                  $mod = $summary["modules"][0] ?? null;
+                  if (! is_array($mod)) {
+                      fwrite(STDERR, "Missing module metadata in rebuild summary.\n");
+                      exit(1);
+                  }
+                  $lines = [
+                      "module_name=" . $mod["name"],
+                      "module_alias=" . $mod["alias"],
+                      "module_version=" . $mod["version"],
+                      "module_tag=" . $mod["tag"],
+                      "source_ref=" . $mod["source_ref"],
+                      "first_party=" . ($mod["first_party"] ? "true" : "false"),
+                      "packagist_verified=" . ($mod["packagist_verified"] ? "true" : "false"),
+                      "tag_ci_passed=" . ($mod["tag_ci_passed"] ? "true" : "false"),
+                  ];
+                  file_put_contents((string) getenv("GITHUB_OUTPUT"), implode("\n", $lines) . "\n", FILE_APPEND);
+                  '
+
+            - name: Open or update module rebuild pull request
+              id: pr
+              if: ${{ steps.existing.outputs.preserve_existing != 'true' && steps.diff.outputs.changed == 'true' }}
               uses: peter-evans/create-pull-request@22a9089034f40e5a961c8808d113e2c98fb63676 # v7
               with:
-                  commit-message: 'chore(registry): rebuild module catalog'
-                  branch: chore/registry-rebuild
-                  title: 'chore(registry): rebuild module catalog'
+                  token: ${{ secrets.REGISTRY_BOT_TOKEN || github.token }}
+                  commit-message: 'chore(registry): rebuild ${{ matrix.slug }} catalog'
+                  committer: 'github-actions[bot] <41898282+github-actions[bot]@users.noreply.github.com>'
+                  author: 'github-actions[bot] <41898282+github-actions[bot]@users.noreply.github.com>'
+                  branch: chore/registry-rebuild-${{ matrix.slug }}
+                  title: 'chore(registry): update ${{ steps.diff.outputs.module_name }} to ${{ steps.diff.outputs.module_version }}'
                   body: |
-                      Proposed catalog rebuild from module release tags. Review each release's source_ref, module CI, host integration evidence, migrations, permissions, and rollback impact.
+                      Proposed catalog update for `${{ steps.diff.outputs.module_name }}` (`${{ matrix.repository }}`) at `${{ steps.diff.outputs.module_tag }}`.
 
-                      The Ed25519 signature was removed by the rebuild. A maintainer
-                      must sign `registry.json` and merge this branch. CI will not
-                      publish an unsigned catalog to `master`.
+                      - **Version:** `${{ steps.diff.outputs.module_version }}`
+                      - **Source commit (`source_ref`):** `${{ steps.diff.outputs.source_ref }}`
+                      - **First-party (`yukazakiri/*`):** `${{ steps.diff.outputs.first_party }}`
+                      - **Packagist verified:** `${{ steps.diff.outputs.packagist_verified }}`
+                      - **Tag CI passed:** `${{ steps.diff.outputs.tag_ci_passed }}`
 
-                      Push the signed commit with maintainer credentials to run PR checks, or manually dispatch Registry CI on this branch. PRs opened with GITHUB_TOKEN do not automatically trigger other workflows.
+                      `registry.json` remains unsigned in git. Once merged to `master`, `.github/workflows/pages.yml` signs `dist/registry.json` inside the protected `registry-publish` environment.
                   add-paths: |
                       registry.json
                       packages.json
+
+            - name: Enable auto-merge for eligible first-party PR
+              if: ${{ steps.existing.outputs.preserve_existing != 'true' && steps.diff.outputs.changed == 'true' && steps.diff.outputs.first_party == 'true' && steps.diff.outputs.packagist_verified == 'true' && steps.diff.outputs.tag_ci_passed == 'true' && steps.existing.outputs.has_bot_token == 'true' }}
+              env:
+                  GH_TOKEN: ${{ secrets.REGISTRY_BOT_TOKEN }}
+                  PR_NUM_OUTPUT: ${{ steps.pr.outputs.pull-request-number }}
+                  BRANCH_NAME: chore/registry-rebuild-${{ matrix.slug }}
+                  REPO_SLUG: ${{ github.repository }}
+              run: |
+                  set -euo pipefail
+                  pr_number="${PR_NUM_OUTPUT}"
+                  if [ -z "$pr_number" ]; then
+                      pr_number="$(gh pr list --repo "$REPO_SLUG" --head "$BRANCH_NAME" --state open --json number --jq '.[0].number // ""')"
+                  fi
+                  if [ -z "$pr_number" ]; then
+                      echo "::warning::No open PR found on ${BRANCH_NAME} to enable auto-merge."
+                      exit 0
+                  fi
+                  gh pr merge "$pr_number" --repo "$REPO_SLUG" --auto --squash

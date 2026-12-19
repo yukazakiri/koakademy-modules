@@ -714,10 +714,5 @@
                 }
             ]
         }
-    ],
-    "packages_sha256": "d215701596070a63846db4a98c4387dc74afd2711d4500beefd425577df48456",
-    "signature": {
-        "algorithm": "ed25519",
-        "value": "jg2A4xse19KytJkeDmw7YfzYM-XzkEGwcDjBofItMVSHkLQmi1WZkJrUXeLfGOSthwqsQHsznR7ONwtZ1Y_tBA"
-    }
+    ]
 }

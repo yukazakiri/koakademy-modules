@@ -8,13 +8,24 @@ use function Koakademy\Registry\writeIndexes;
 
 require_once __DIR__.'/lib/metadata.php';
 
-/** Callbacks let the regression suite replay GitHub responses without network access. */
-function rebuild(array $argv, ?Closure $fetch = null, ?Closure $downloadArchive = null): void
-{
-    $configPath = realpath($argv[1] ?? __DIR__.'/../modules.json');
+/** Callbacks let the regression suite replay GitHub and Packagist responses without network access. */
+function rebuild(
+    array $argv,
+    ?Closure $fetch = null,
+    ?Closure $downloadArchive = null,
+    ?Closure $fetchPackagist = null,
+    ?Closure $fetchTagCi = null,
+): void {
+    $parsed = parseRebuildArguments($argv);
+    $positional = $parsed['positional'];
+    $moduleFilter = $parsed['module'];
+    $skipPackagist = $parsed['skip_packagist'];
+    $summaryJsonPath = $parsed['summary_json'];
+
+    $configPath = realpath($positional[0] ?? __DIR__.'/../modules.json');
 
     if ($configPath === false || ! is_file($configPath)) {
-        fail("Module registry config [{$configPath}] does not exist.");
+        fail('Module registry config ['.($positional[0] ?? __DIR__.'/../modules.json').'] does not exist.');
     }
 
     $config = readJson($configPath);
@@ -24,14 +35,52 @@ function rebuild(array $argv, ?Closure $fetch = null, ?Closure $downloadArchive 
         fail('modules.json must contain a non-empty "modules" list.');
     }
 
-    $registryPath = realpath($argv[2] ?? __DIR__.'/../registry.json');
-    $packagesPath = realpath($argv[3] ?? __DIR__.'/../packages.json');
+    $registryPath = realpath($positional[1] ?? __DIR__.'/../registry.json');
+    $packagesPath = realpath($positional[2] ?? __DIR__.'/../packages.json');
 
     if ($registryPath === false || $packagesPath === false) {
         fail('registry.json and packages.json must exist before rebuilding.');
     }
 
     $beforeHash = meaningfulHash($registryPath, $packagesPath);
+    $existingByRepo = [];
+    foreach (readJson($registryPath)['modules'] ?? [] as $existingModule) {
+        if (is_array($existingModule) && is_string($existingModule['repository'] ?? null)) {
+            $existingByRepo[strtolower(repository($existingModule['repository']))] = $existingModule;
+        }
+    }
+
+    $normalizedModules = [];
+    $repositories = [];
+    foreach ($modules as $index => $module) {
+        if (! is_array($module) || ! is_string($module['repository'] ?? null)) {
+            fail("modules.json entry [{$index}] must declare a repository string.");
+        }
+
+        $repository = repository($module['repository']);
+        $repoKey = strtolower($repository);
+        if (isset($repositories[$repoKey])) {
+            fail("Duplicate repository [{$repository}] in modules.json.");
+        }
+        $repositories[$repoKey] = true;
+        [$owner, $repo] = ownerAndRepo($repository);
+        $existingModule = $existingByRepo[$repoKey] ?? null;
+
+        if ($moduleFilter !== null && ! matchesModuleFilter($moduleFilter, $repository, $owner, $repo, $existingModule)) {
+            continue;
+        }
+
+        $normalizedModules[] = [
+            'index' => $index,
+            'repository' => $repository,
+            'owner' => $owner,
+            'repo' => $repo,
+        ];
+    }
+
+    if ($moduleFilter !== null && $normalizedModules === []) {
+        fail("No module in modules.json matched filter [{$moduleFilter}].");
+    }
 
     $tempRoot = sys_get_temp_dir().DIRECTORY_SEPARATOR.'koakademy-registry-'.bin2hex(random_bytes(6));
 
@@ -40,7 +89,7 @@ function rebuild(array $argv, ?Closure $fetch = null, ?Closure $downloadArchive 
     }
 
     $rebuilt = [];
-    $repositories = [];
+    $summaryModules = [];
     $stagedRegistry = $tempRoot.'/registry.json';
     $stagedPackages = $tempRoot.'/packages.json';
     if (! copy($registryPath, $stagedRegistry) || ! copy($packagesPath, $stagedPackages)) {
@@ -49,17 +98,12 @@ function rebuild(array $argv, ?Closure $fetch = null, ?Closure $downloadArchive 
     }
 
     try {
-        foreach ($modules as $index => $module) {
-            if (! is_array($module) || ! is_string($module['repository'] ?? null)) {
-                fail("modules.json entry [{$index}] must declare a repository string.");
-            }
+        foreach ($normalizedModules as $entry) {
+            $index = $entry['index'];
+            $repository = $entry['repository'];
+            $owner = $entry['owner'];
+            $repo = $entry['repo'];
 
-            $repository = repository($module['repository']);
-            if (isset($repositories[strtolower($repository)])) {
-                fail("Duplicate repository [{$repository}] in modules.json.");
-            }
-            $repositories[strtolower($repository)] = true;
-            [$owner, $repo] = ownerAndRepo($repository);
             $release = latestRelease($owner, $repo, $fetch);
             $tag = (string) $release['tag'];
             $version = preg_replace('/^v(?=\d)/i', '', $tag) ?? $tag;
@@ -94,6 +138,16 @@ function rebuild(array $argv, ?Closure $fetch = null, ?Closure $downloadArchive 
             if (($manifest['version'] ?? null) !== $version || repository($manifest['repository'] ?? null) !== $repository) {
                 fail("Repository [{$repository}] archive identity/version does not match tag [{$tag}]. Fix the source and publish a new tag.");
             }
+
+            $composerPackage = (string) ($manifest['composer_package'] ?? '');
+            $packagistVerified = false;
+            if (! $skipPackagist) {
+                verifyPackagistRelease($composerPackage, $version, $release['source_ref'], $fetchPackagist);
+                $packagistVerified = true;
+            }
+
+            $tagCiPassed = tagCiPassed($owner, $repo, $release['source_ref'], $fetchTagCi, $fetch);
+
             $modulePath = $tempRoot.'/module-'.$index;
             if (! mkdir($modulePath, 0770)) {
                 fail('Unable to stage module metadata.');
@@ -122,8 +176,22 @@ function rebuild(array $argv, ?Closure $fetch = null, ?Closure $downloadArchive 
             }
 
             $rebuilt[] = "{$owner}/{$repo} {$version} ({$tag})";
+            $summaryModules[] = [
+                'name' => (string) $manifest['name'],
+                'alias' => (string) $manifest['alias'],
+                'composer_package' => $composerPackage,
+                'repository' => $repository,
+                'version' => $version,
+                'tag' => $tag,
+                'source_ref' => $release['source_ref'],
+                'first_party' => str_starts_with(strtolower($repository), 'https://github.com/yukazakiri/'),
+                'packagist_verified' => $packagistVerified,
+                'tag_ci_passed' => $tagCiPassed,
+            ];
         }
-        if (meaningfulHash($stagedRegistry, $stagedPackages) === $beforeHash) {
+
+        $changed = meaningfulHash($stagedRegistry, $stagedPackages) !== $beforeHash;
+        if (! $changed) {
             fwrite(STDOUT, 'No changes. Registry is already up to date.'.PHP_EOL);
         } else {
             writeIndexes($registryPath, readJson($stagedRegistry), $packagesPath, readJson($stagedPackages));
@@ -132,9 +200,110 @@ function rebuild(array $argv, ?Closure $fetch = null, ?Closure $downloadArchive 
                 fwrite(STDOUT, "  - {$line}".PHP_EOL);
             }
         }
+
+        if ($summaryJsonPath !== null) {
+            $summaryDir = dirname($summaryJsonPath);
+            if (! is_dir($summaryDir) && ! mkdir($summaryDir, 0770, true) && ! is_dir($summaryDir)) {
+                fail("Unable to create summary output directory [{$summaryDir}].");
+            }
+            $encodedSummary = json_encode(
+                ['changed' => $changed, 'modules' => $summaryModules],
+                JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR,
+            ).PHP_EOL;
+            if (file_put_contents($summaryJsonPath, $encodedSummary, LOCK_EX) === false) {
+                fail("Unable to write summary JSON [{$summaryJsonPath}].");
+            }
+        }
     } finally {
         removeDirectory($tempRoot);
     }
+}
+
+/**
+ * @param  list<string>  $argv
+ * @return array{positional: list<string>, module: ?string, skip_packagist: bool, summary_json: ?string}
+ */
+function parseRebuildArguments(array $argv): array
+{
+    $positional = [];
+    $module = null;
+    $skipPackagist = false;
+    $summaryJson = null;
+
+    $args = array_slice(array_values($argv), 1);
+    $count = count($args);
+    for ($i = 0; $i < $count; $i++) {
+        $arg = (string) $args[$i];
+        if ($arg === '--skip-packagist') {
+            $skipPackagist = true;
+        } elseif (str_starts_with($arg, '--module=')) {
+            $value = trim(substr($arg, strlen('--module=')));
+            if ($value === '') {
+                fail('The --module option requires a non-empty value.');
+            }
+            $module = $value;
+        } elseif ($arg === '--module') {
+            $next = $args[$i + 1] ?? null;
+            if (! is_string($next) || trim($next) === '' || str_starts_with($next, '--')) {
+                fail('The --module option requires a non-empty value.');
+            }
+            $module = trim($next);
+            $i++;
+        } elseif (str_starts_with($arg, '--summary-json=')) {
+            $value = trim(substr($arg, strlen('--summary-json=')));
+            if ($value === '') {
+                fail('The --summary-json option requires a non-empty path.');
+            }
+            $summaryJson = $value;
+        } elseif ($arg === '--summary-json') {
+            $next = $args[$i + 1] ?? null;
+            if (! is_string($next) || trim($next) === '' || str_starts_with($next, '--')) {
+                fail('The --summary-json option requires a non-empty path.');
+            }
+            $summaryJson = trim($next);
+            $i++;
+        } elseif (str_starts_with($arg, '--')) {
+            fail("Unknown option [{$arg}].");
+        } else {
+            $positional[] = $arg;
+        }
+    }
+
+    return [
+        'positional' => $positional,
+        'module' => $module,
+        'skip_packagist' => $skipPackagist,
+        'summary_json' => $summaryJson,
+    ];
+}
+
+/**
+ * @param  array<string, mixed>|null  $existingModule
+ */
+function matchesModuleFilter(string $filter, string $repository, string $owner, string $repo, ?array $existingModule): bool
+{
+    $normalizedFilter = strtolower(preg_replace('/\.git$/i', '', rtrim(trim($filter), '/')) ?? trim($filter));
+    if ($normalizedFilter === '') {
+        return false;
+    }
+
+    $repoSlug = strtolower(preg_replace('/^koakademy-module-/i', '', $repo) ?? $repo);
+    $candidates = [
+        strtolower($repository),
+        strtolower("{$owner}/{$repo}"),
+        strtolower($repo),
+        $repoSlug,
+    ];
+
+    if (is_array($existingModule)) {
+        foreach (['alias', 'name', 'composer_package'] as $field) {
+            if (is_string($existingModule[$field] ?? null) && $existingModule[$field] !== '') {
+                $candidates[] = strtolower($existingModule[$field]);
+            }
+        }
+    }
+
+    return in_array($normalizedFilter, $candidates, true);
 }
 
 /**
@@ -180,6 +349,111 @@ function latestRelease(string $owner, string $repo, ?Closure $fetch = null): arr
         'released_at' => ($fetch("/repos/{$owner}/{$repo}/releases/tags/{$tag}")['published_at'] ?? null)
             ?? $commit['commit']['committer']['date'] ?? $commit['commit']['author']['date'] ?? null,
     ];
+}
+
+function verifyPackagistRelease(string $composerPackage, string $version, string $sourceRef, ?Closure $fetchPackagist = null): void
+{
+    $data = ($fetchPackagist ?? packagistGet(...))($composerPackage);
+    if (! is_array($data) || ! is_array($data['package']['versions'] ?? null)) {
+        fail("Packagist package [{$composerPackage}] was not found.");
+    }
+
+    $versions = $data['package']['versions'];
+    $releaseMeta = $versions[$version] ?? $versions['v'.$version] ?? null;
+
+    if (! is_array($releaseMeta)) {
+        fail("Packagist package [{$composerPackage}] is missing version [{$version}].");
+    }
+
+    $actualRef = $releaseMeta['source']['reference'] ?? null;
+    if (! is_string($actualRef) || $actualRef !== $sourceRef) {
+        $found = is_string($actualRef) && $actualRef !== '' ? $actualRef : 'none';
+        fail("Packagist package [{$composerPackage}] version [{$version}] source.reference [{$found}] does not match tag commit [{$sourceRef}].");
+    }
+}
+
+/**
+ * @return array<string, mixed>|null
+ */
+function packagistGet(string $composerPackage): ?array
+{
+    $url = "https://packagist.org/packages/{$composerPackage}.json";
+    $context = stream_context_create([
+        'http' => [
+            'method' => 'GET',
+            'header' => implode("\r\n", [
+                'Accept: application/json',
+                'User-Agent: koakademy-modules-registry',
+            ]),
+            'ignore_errors' => true,
+            'timeout' => 30,
+        ],
+    ]);
+
+    $contents = @file_get_contents($url, false, $context);
+    $statusLine = (string) ($http_response_header[0] ?? '');
+
+    if ($contents === false) {
+        fail("Unable to reach Packagist for [{$composerPackage}].");
+    }
+
+    if (preg_match('/\s(\d{3})\s/', $statusLine, $matches) === 1) {
+        $status = (int) $matches[1];
+        if ($status === 404) {
+            return null;
+        }
+        if ($status >= 400) {
+            fail("Packagist request for [{$composerPackage}] failed with status [{$status}].");
+        }
+    }
+
+    $decoded = json_decode($contents, true, 512, JSON_THROW_ON_ERROR);
+
+    return is_array($decoded) ? $decoded : null;
+}
+
+function tagCiPassed(string $owner, string $repo, string $sourceRef, ?Closure $fetchTagCi = null, ?Closure $fetch = null): bool
+{
+    if ($fetchTagCi !== null) {
+        return (bool) $fetchTagCi($owner, $repo, $sourceRef);
+    }
+
+    if ($fetch !== null) {
+        return false;
+    }
+
+    $checks = apiGet("/repos/{$owner}/{$repo}/commits/{$sourceRef}/check-runs?per_page=100");
+    $checkRuns = is_array($checks['check_runs'] ?? null) ? $checks['check_runs'] : [];
+
+    $hasPassingCheck = false;
+    foreach ($checkRuns as $run) {
+        if (! is_array($run)) {
+            return false;
+        }
+        if (($run['status'] ?? null) !== 'completed') {
+            return false;
+        }
+        $conclusion = $run['conclusion'] ?? null;
+        if (in_array($conclusion, ['success', 'neutral', 'skipped'], true)) {
+            if ($conclusion === 'success') {
+                $hasPassingCheck = true;
+            }
+            continue;
+        }
+
+        return false;
+    }
+
+    $status = apiGet("/repos/{$owner}/{$repo}/commits/{$sourceRef}/status");
+    $statuses = is_array($status['statuses'] ?? null) ? $status['statuses'] : [];
+    if ($statuses !== []) {
+        if (($status['state'] ?? null) !== 'success') {
+            return false;
+        }
+        $hasPassingCheck = true;
+    }
+
+    return $hasPassingCheck;
 }
 
 /**
