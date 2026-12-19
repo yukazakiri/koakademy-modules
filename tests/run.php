@@ -131,11 +131,42 @@ function fixtureApi(string $path): ?array
     throw new RuntimeException('Unexpected GitHub request in offline fixture: '.$path);
 }
 
-$tests['published catalog still validates and verifies without changing its trust root'] = function (): void {
+function fixturePackagist(string $package = 'acme/notes', string $version = '1.0.0', ?string $sourceRef = null, string $repoUrl = 'https://github.com/acme/notes.git'): Closure
+{
+    $sourceRef ??= str_repeat('a', 40);
+
+    return static function (string $requestedPackage) use ($package, $version, $sourceRef, $repoUrl): ?array {
+        if ($requestedPackage !== $package) {
+            return null;
+        }
+
+        return [
+            'package' => [
+                'name' => $package,
+                'versions' => [
+                    $version => [
+                        'version' => $version,
+                        'source' => [
+                            'type' => 'git',
+                            'url' => $repoUrl,
+                            'reference' => $sourceRef,
+                        ],
+                    ],
+                ],
+            ],
+        ];
+    };
+}
+
+$tests['published catalog validates without signature in git'] = function (): void {
     [$status, $output] = execute('validate-registry.php');
     must($status === 0, $output);
-    [$status, $output] = execute('verify-registry.php');
-    must($status === 0, $output);
+    $committed = readJson($GLOBALS['root'].'/registry.json');
+    must(! array_key_exists('signature', $committed) && ! array_key_exists('packages_sha256', $committed), 'Committed registry.json must remain unsigned.');
+    if (isset($committed['signature'])) {
+        [$status, $output] = execute('verify-registry.php');
+        must($status === 0, $output);
+    }
 };
 
 $invalid = [
@@ -270,9 +301,14 @@ $tests['a later rebuild failure preserves the complete committed catalog'] = fun
     jsonFile($directory.'/modules.json', ['schema' => 1, 'modules' => [['repository' => 'https://github.com/acme/first'], ['repository' => 'https://github.com/acme/second']]]);
     $before = indexBytes($directory);
     try {
-        rebuild(['rebuild', $directory.'/modules.json', $directory.'/registry.json', $directory.'/packages.json'], fixtureApi(...), function ($url, $output) use ($first, $second): void {
-            copy(str_contains($url, '/first/') ? $first[1] : $second[1], $output);
-        });
+        rebuild(
+            ['rebuild', $directory.'/modules.json', $directory.'/registry.json', $directory.'/packages.json'],
+            fixtureApi(...),
+            function ($url, $output) use ($first, $second): void {
+                copy(str_contains($url, '/first/') ? $first[1] : $second[1], $output);
+            },
+            fixturePackagist('acme/first', '1.0.0', null, 'https://github.com/acme/first.git'),
+        );
         throw new LogicException('Mismatched release was accepted.');
     } catch (RuntimeException $exception) {
         must(str_contains($exception->getMessage(), 'identity/version'), $exception->getMessage());
@@ -286,12 +322,13 @@ $tests['a no-op rebuild preserves the signed catalog byte for byte'] = function 
     jsonFile($directory.'/modules.json', ['schema' => 1, 'modules' => [['repository' => 'https://github.com/acme/notes']]]);
     $arguments = ['rebuild', $directory.'/modules.json', $directory.'/registry.json', $directory.'/packages.json'];
     $download = function ($url, $output) use ($fixture): void { copy($fixture[1], $output); };
-    rebuild($arguments, fixtureApi(...), $download);
+    $packagist = fixturePackagist();
+    rebuild($arguments, fixtureApi(...), $download, $packagist);
     signingKeys($directory);
     [$status, $output] = execute('sign-registry.php', [$directory.'/registry.json', $directory.'/private.key', $directory.'/registry.json']);
     must($status === 0, $output);
     $before = indexBytes($directory);
-    rebuild($arguments, fixtureApi(...), $download);
+    rebuild($arguments, fixtureApi(...), $download, $packagist);
     must(indexBytes($directory) === $before, 'No-op rebuild removed the existing signature or changed generated_at.');
     [$status, $output] = execute('verify-registry.php', [$directory.'/registry.json', $directory.'/public.key']);
     must($status === 0, $output);
@@ -305,7 +342,7 @@ $tests['rebuild rejects a moved tag for an existing pinned release'] = function 
     jsonFile($directory.'/modules.json', ['schema' => 1, 'modules' => [['repository' => 'https://github.com/acme/notes']]]);
     $before = indexBytes($directory);
     try {
-        rebuild(['rebuild', $directory.'/modules.json', $directory.'/registry.json', $directory.'/packages.json'], fixtureApi(...), function (): void { throw new LogicException('A moved tag should fail before downloading.'); });
+        rebuild(['rebuild', $directory.'/modules.json', $directory.'/registry.json', $directory.'/packages.json'], fixtureApi(...), function (): void { throw new LogicException('A moved tag should fail before downloading.'); }, fixturePackagist());
         throw new LogicException('A moved tag was accepted.');
     } catch (RuntimeException $exception) {
         must(str_contains($exception->getMessage(), 'moved'), $exception->getMessage());
@@ -346,13 +383,202 @@ $tests['new signatures bind the Composer index and reject tampering'] = function
 foreach (['algorithm' => 'rsa', 'value' => 'AA'] as $field => $value) {
     $tests['signature verification rejects malformed '.$field] = function () use ($field, $value): void {
         $directory = workspace(true);
+        signingKeys($directory);
+        [$status, $output] = execute('sign-registry.php', [$directory.'/registry.json', $directory.'/private.key', $directory.'/registry.json']);
+        must($status === 0, $output);
         $registry = readJson($directory.'/registry.json');
         $registry['signature'][$field] = $value;
         jsonFile($directory.'/registry.json', $registry);
-        [$status, $output] = execute('verify-registry.php', [$directory.'/registry.json', $GLOBALS['root'].'/registry-public-key.txt']);
+        [$status, $output] = execute('verify-registry.php', [$directory.'/registry.json', $directory.'/public.key']);
         must($status !== 0 && stripos($output, 'signature') !== false, $output);
     };
 }
+
+$tests['publish-time dist signing validates, verifies, keeps source unsigned, and rejects tampering'] = function (): void {
+    $directory = workspace(true);
+    signingKeys($directory);
+    mkdir($directory.'/dist', 0700);
+    copy($directory.'/packages.json', $directory.'/dist/packages.json');
+
+    [$status, $output] = execute('sign-registry.php', [
+        $directory.'/registry.json',
+        $directory.'/private.key',
+        $directory.'/dist/registry.json',
+        $directory.'/dist/packages.json',
+    ]);
+    must($status === 0, $output);
+
+    [$status, $output] = execute('validate-registry.php', [$directory.'/dist/registry.json', $directory.'/dist/packages.json']);
+    must($status === 0, $output);
+    [$status, $output] = execute('verify-registry.php', [$directory.'/dist/registry.json', $directory.'/public.key', $directory.'/dist/packages.json']);
+    must($status === 0, $output);
+
+    $sourceRegistry = readJson($directory.'/registry.json');
+    $distRegistry = readJson($directory.'/dist/registry.json');
+    must(! array_key_exists('signature', $sourceRegistry) && ! array_key_exists('packages_sha256', $sourceRegistry), 'Source registry.json was mutated during dist signing.');
+    must(isset($distRegistry['signature']['value'], $distRegistry['packages_sha256']), 'dist/registry.json is missing signature metadata.');
+
+    file_put_contents($directory.'/dist/packages.json', " \n", FILE_APPEND);
+    [$status, $output] = execute('verify-registry.php', [$directory.'/dist/registry.json', $directory.'/public.key', $directory.'/dist/packages.json']);
+    must($status !== 0 && str_contains($output, 'Composer index'), $output);
+};
+
+$tests['signed dist registry verifies even after associative JSON keys are reordered, and still rejects value tampering'] = function (): void {
+    $reverseAssoc = static function (array $data) use (&$reverseAssoc): array {
+        if (array_is_list($data)) {
+            return array_map(
+                static fn (mixed $item): mixed => is_array($item) ? $reverseAssoc($item) : $item,
+                $data,
+            );
+        }
+
+        krsort($data);
+        foreach ($data as $key => $value) {
+            if (is_array($value)) {
+                $data[$key] = $reverseAssoc($value);
+            }
+        }
+
+        return $data;
+    };
+
+    $directory = workspace(true);
+    signingKeys($directory);
+    mkdir($directory.'/dist', 0700);
+    copy($directory.'/packages.json', $directory.'/dist/packages.json');
+
+    [$status, $output] = execute('sign-registry.php', [
+        $directory.'/registry.json',
+        $directory.'/private.key',
+        $directory.'/dist/registry.json',
+        $directory.'/dist/packages.json',
+    ]);
+    must($status === 0, $output);
+
+    $signed = readJson($directory.'/dist/registry.json');
+    $reordered = $reverseAssoc($signed);
+    jsonFile($directory.'/dist/registry.json', $reordered);
+
+    [$status, $output] = execute('verify-registry.php', [$directory.'/dist/registry.json', $directory.'/public.key', $directory.'/dist/packages.json']);
+    must($status === 0, 'Key-reordered dist/registry.json failed verification: '.$output);
+
+    $tampered = $reordered;
+    $tampered['modules'][0]['description'] = 'Tampered description';
+    jsonFile($directory.'/dist/registry.json', $tampered);
+
+    [$status, $output] = execute('verify-registry.php', [$directory.'/dist/registry.json', $directory.'/public.key', $directory.'/dist/packages.json']);
+    must($status !== 0 && stripos($output, 'signature') !== false, 'Tampered key-reordered dist/registry.json was accepted: '.$output);
+};
+
+$tests['rebuild verifies Packagist version and commit SHA and emits summary JSON'] = function (): void {
+    $directory = workspace();
+    $fixture = fixture($directory);
+    $manifest = readJson($fixture[0].'/module.json');
+    $manifest['repository'] = 'https://github.com/yukazakiri/koakademy-module-notes';
+    $manifest['homepage'] = 'https://github.com/yukazakiri/koakademy-module-notes';
+    jsonFile($fixture[0].'/module.json', $manifest);
+    packFixture(...$fixture);
+
+    jsonFile($directory.'/modules.json', ['schema' => 1, 'modules' => [['repository' => 'https://github.com/yukazakiri/koakademy-module-notes']]]);
+    $summaryPath = $directory.'/summary.json';
+
+    rebuild(
+        ['rebuild', $directory.'/modules.json', $directory.'/registry.json', $directory.'/packages.json', '--summary-json='.$summaryPath],
+        fixtureApi(...),
+        function ($url, $output) use ($fixture): void { copy($fixture[1], $output); },
+        fixturePackagist('acme/notes', 'v1.0.0', str_repeat('a', 40), 'https://github.com/yukazakiri/koakademy-module-notes.git'),
+        static fn (string $owner, string $repo, string $ref): bool => $owner === 'yukazakiri' && $repo === 'koakademy-module-notes' && $ref === str_repeat('a', 40),
+    );
+
+    $summary = readJson($summaryPath);
+    must($summary['changed'] === true && count($summary['modules']) === 1, 'Summary JSON did not record rebuilt module.');
+    $mod = $summary['modules'][0];
+    must($mod['name'] === 'Notes' && $mod['alias'] === 'notes' && $mod['version'] === '1.0.0' && $mod['tag'] === 'v1.0.0', 'Summary module identity mismatch.');
+    must($mod['first_party'] === true && $mod['packagist_verified'] === true && $mod['tag_ci_passed'] === true, 'Summary verification flags mismatch.');
+};
+
+$tests['rebuild rejects missing Packagist package, missing version, and mismatched commit SHA'] = function (): void {
+    $cases = [
+        'missing package' => [static fn (): ?array => null, 'not found'],
+        'missing version' => [fixturePackagist('acme/notes', '0.9.0'), 'missing version'],
+        'commit mismatch' => [fixturePackagist('acme/notes', '1.0.0', str_repeat('b', 40)), 'does not match tag commit'],
+    ];
+
+    foreach ($cases as $label => [$packagistMock, $expectedMessage]) {
+        $directory = workspace();
+        $fixture = fixture($directory);
+        jsonFile($directory.'/modules.json', ['schema' => 1, 'modules' => [['repository' => 'https://github.com/acme/notes']]]);
+        $before = indexBytes($directory);
+        try {
+            rebuild(
+                ['rebuild', $directory.'/modules.json', $directory.'/registry.json', $directory.'/packages.json'],
+                fixtureApi(...),
+                function ($url, $output) use ($fixture): void { copy($fixture[1], $output); },
+                $packagistMock,
+            );
+            throw new LogicException("Packagist {$label} should have failed.");
+        } catch (RuntimeException $exception) {
+            must(str_contains($exception->getMessage(), $expectedMessage), "Unexpected message for {$label}: ".$exception->getMessage());
+        }
+        must(indexBytes($directory) === $before, "Packagist {$label} mutated indexes.");
+    }
+};
+
+$tests['rebuild --skip-packagist bypasses Packagist check and marks packagist_verified false'] = function (): void {
+    $directory = workspace();
+    $fixture = fixture($directory);
+    jsonFile($directory.'/modules.json', ['schema' => 1, 'modules' => [['repository' => 'https://github.com/acme/notes']]]);
+    $summaryPath = $directory.'/summary.json';
+
+    rebuild(
+        ['rebuild', $directory.'/modules.json', $directory.'/registry.json', $directory.'/packages.json', '--skip-packagist', '--summary-json='.$summaryPath],
+        fixtureApi(...),
+        function ($url, $output) use ($fixture): void { copy($fixture[1], $output); },
+        static function (): ?array { throw new LogicException('Packagist should not be queried when --skip-packagist is passed.'); },
+    );
+
+    $summary = readJson($summaryPath);
+    must($summary['changed'] === true && $summary['modules'][0]['packagist_verified'] === false, 'Expected packagist_verified=false with --skip-packagist.');
+};
+
+$tests['rebuild --module filters to a single matching module and leaves others untouched'] = function (): void {
+    $directory = workspace();
+    $first = fixture($directory, 'First');
+    $second = fixture($directory, 'Second');
+    jsonFile($directory.'/modules.json', [
+        'schema' => 1,
+        'modules' => [
+            ['repository' => 'https://github.com/acme/first'],
+            ['repository' => 'https://github.com/acme/second'],
+        ],
+    ]);
+
+    $downloaded = [];
+    rebuild(
+        ['rebuild', $directory.'/modules.json', $directory.'/registry.json', $directory.'/packages.json', '--module=https://github.com/acme/first'],
+        fixtureApi(...),
+        function ($url, $output) use ($first, &$downloaded): void {
+            $downloaded[] = $url;
+            copy($first[1], $output);
+        },
+        fixturePackagist('acme/first', '1.0.0', null, 'https://github.com/acme/first.git'),
+    );
+
+    $registry = readJson($directory.'/registry.json');
+    must(count($registry['modules']) === 1 && $registry['modules'][0]['alias'] === 'first', 'Expected only filtered module First to be rebuilt.');
+    must(count($downloaded) === 1 && str_contains($downloaded[0], '/first/'), 'Expected only filtered module archive to be downloaded.');
+
+    try {
+        rebuild(
+            ['rebuild', $directory.'/modules.json', $directory.'/registry.json', $directory.'/packages.json', '--module=missing-module'],
+            fixtureApi(...),
+            function (): void {},
+        );
+        throw new LogicException('Unknown --module filter should have failed.');
+    } catch (RuntimeException $exception) {
+        must(str_contains($exception->getMessage(), 'matched filter'), $exception->getMessage());
+    }
+};
 
 $tests['development signing keys persist and a mismatched public key is rejected'] = function (): void {
     $directory = workspace();

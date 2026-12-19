@@ -10,61 +10,78 @@ composer validate --strict
 composer lint
 composer test
 composer registry-validate
-composer registry-verify
 ```
 
-The primary workflow runs on pushes, pull requests, and manual dispatch. It
-installs the committed Composer lockfile, caches Composer downloads, lints all
-PHP scripts and tests, runs the offline regression suite, and validates both
-indexes. Errors fail the job. There are no private signing secrets, application
-servers, or live module APIs in these checks. Dependencies are downloaded during
-installation; the test suite itself uses temporary archives and throwaway keys.
+The primary workflow (`.github/workflows/ci.yml`) runs on pushes, pull
+requests, and manual dispatch. It installs the committed Composer lockfile,
+caches Composer downloads, lints all PHP scripts and tests, runs the offline
+regression suite, and validates both unsigned source indexes (`registry.json`
+and `packages.json`).
 
-PRs may contain unsigned proposals. Pushes to master must also pass signature
-verification with the committed public key. Historical signed catalogs remain
-verifiable. Newly signed catalogs include packages_sha256 and must match the
-exact Composer index bytes. Contributor CI cannot approve a module's application
-behavior: maintainers still need passing module and compatible host CI evidence.
+Git (`master` and PRs) keeps `registry.json` unsigned (no `signature` or
+`packages_sha256`). Contributor CI contains no private signing secrets,
+application servers, or live module APIs; the test suite uses temporary
+archives, mocked GitHub/Packagist responses, and throwaway keys.
+
+## Reusable module CI
+
+`.github/workflows/reusable-module-ci.yml` provides a single shared CI
+definition (`contract` and optional `host` jobs) consumed by eligible
+`koakademy-module-*` repositories. Module repositories call it with a thin
+`ci.yml` workflow and emit `module-released` dispatches via a thin
+`registry-dispatch.yml` workflow on `v*` tags.
 
 ## Release discovery
 
-The rebuild workflow runs daily, manually, or on a module-released repository
-dispatch. It uses the modules.json allowlist, paginated stable tags, and immutable
-commit archives. A failure leaves the committed indexes intact. An unchanged
-run preserves their existing signature. Changes always become an unsigned PR;
-there is no signing secret or direct release push to master.
+The rebuild workflow (`.github/workflows/rebuild.yml`) runs daily, manually
+(`workflow_dispatch`), or on a `module-released` `repository_dispatch`. It uses
+a two-job `prepare` -> `rebuild` matrix (`max-parallel: 1`), processing one
+module per isolated workspace on branch `chore/registry-rebuild-<slug>`.
 
-Runs are serialized. An open chore/registry-rebuild PR is left untouched while
-maintainers review and sign it. The repository must allow Actions to create
-pull requests. The built-in GITHUB_TOKEN has contents/PR write access only in
-this job; other workflows use read access except the Pages deployment job.
+- On `repository_dispatch`, `rebuild.yml` performs bounded backoff polling
+  (up to ~6 minutes in 30s intervals) for Packagist synchronization and tag CI
+  completion before rebuilding.
+- `scripts/rebuild-registry.php` validates `module.json` and `composer.json`
+  from the immutable commit archive and automatically verifies that
+  `https://packagist.org/packages/{composer_package}.json` exposes the matching
+  version and `source.reference` commit SHA.
+- Existing bot-owned unsigned PRs on `chore/registry-rebuild-<slug>` may be
+  updated on newer tags or re-evaluated for auto-merge; branches with human
+  maintainer commits or signatures are preserved untouched.
+- **Auto-merge policy:** First-party (`https://github.com/yukazakiri/*`) rebuild
+  PRs enable `gh pr merge --auto --squash` only when `REGISTRY_BOT_TOKEN` is
+  configured, `packagist_verified == true`, and `tag_ci_passed == true`.
+  Third-party modules never auto-merge and always await manual maintainer
+  review.
 
-GitHub does not trigger another workflow from a PR created using GITHUB_TOKEN.
-Push the reviewed, signed commit with maintainer credentials to run PR checks,
-or manually dispatch Registry CI on the generated branch before review. A
-private signing credential must never be added to contributor or discovery CI.
+## Publish-time signing and GitHub Pages
 
-## Publishing
+`.github/workflows/pages.yml` separates the unsigned source catalog in git from
+the signed published artifact:
 
-Pages installs the locked tooling and validates structure and signature before
-uploading the catalog, Composer index, and public key as one artifact. Verification
-rejects a mismatch between a newly signed catalog and its Composer index. The
-local container also validates and verifies its snapshot before serving it.
-These publication checks do not make Composer itself an Ed25519 verifier.
+1. Its `build` job runs in the protected `registry-publish` GitHub Environment
+   (restricted to `master`).
+2. It validates `registry.json` and `packages.json`, copies `packages.json` and
+   `registry-public-key.txt` to `dist/`, and writes
+   `${{ secrets.REGISTRY_SIGNING_PRIVATE_KEY }}` to a `0600` temp file outside
+   the repository (cleaned up in an `if: always()` step).
+3. It runs `scripts/sign-registry.php` to produce `dist/registry.json` (binding
+   `dist/packages.json` via `packages_sha256`), validates and verifies
+   `dist/registry.json`, and uploads `dist/` via `actions/upload-pages-artifact`
+   without committing signatures back to git.
 
-The container's generated keypair persists in registry-data. Back up that volume
-through the deployment's secret-management process. Its key is separate from
-the existing public catalog's trust root; do not replace a production public key
-with a local development key.
+The local Docker container still signs its own snapshot on startup via
+`scripts/ensure-signing-key.php` and persists keys in `registry-data`. Do not
+replace the production `registry-public-key.txt` with a local development key.
 
 ## Remaining operational requirements
 
-- Protect master and require Registry CI before merging reviewed, signed releases.
-- Keep signing access on a protected maintainer workstation or secret store.
-- Review source commits, module/host CI, permissions, migrations, frontend
-  dependencies, and rollback behavior before signing.
+- Configure the protected `registry-publish` GitHub Environment on `master`
+  with secret `REGISTRY_SIGNING_PRIVATE_KEY`.
+- Configure repository secret `REGISTRY_BOT_TOKEN` (GitHub App installation
+  token or fine-grained PAT with `contents:write` + `pull_requests:write`),
+  enable "Allow GitHub Actions to create and approve pull requests", and enable
+  "Allow auto-merge" in repository settings.
+- Protect `master` and require `Registry CI` before merging PRs.
 - Roll back the host image and lockfile together; the registry never installs
   code in an already-running school application.
-
-These repository settings and private signing operations are not performed by
-the contributor workflows.

@@ -1,0 +1,165 @@
+name: Reusable Module CI
+
+on:
+    workflow_call:
+        inputs:
+            module_name:
+                description: StudlyCase module directory/manifest name (e.g. Announcement).
+                required: true
+                type: string
+            composer_package:
+                description: Composer package name (e.g. koakademy/announcement).
+                required: true
+                type: string
+            run_host_tests:
+                description: Whether to run host integration tests against yukazakiri/koakademy.
+                required: false
+                type: boolean
+                default: false
+            host_ref:
+                description: Git ref/SHA of yukazakiri/koakademy to test against.
+                required: false
+                type: string
+                default: master
+            host_require_dev:
+                description: Whether to pass --dev when requiring the module package in the host checkout.
+                required: false
+                type: boolean
+                default: true
+            host_test_paths:
+                description: Space-separated Pest test paths to execute in the host checkout.
+                required: false
+                type: string
+                default: ../extension/tests
+            php_version:
+                description: PHP version to install via setup-php.
+                required: false
+                type: string
+                default: '8.5.12'
+            strict_composer_publish:
+                description: Whether composer validate uses strict publish checks (false adds --no-check-publish).
+                required: false
+                type: boolean
+                default: true
+
+permissions:
+    contents: read
+
+jobs:
+    contract:
+        runs-on: ubuntu-24.04
+        timeout-minutes: 15
+        steps:
+            - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+              with:
+                  persist-credentials: false
+            - uses: shivammathur/setup-php@f3e473d116dcccaddc5834248c87452386958240 # 2.37.2
+              with:
+                  php-version: ${{ inputs.php_version }}
+                  extensions: mbstring, bcmath, intl, gd, zip, sqlite3
+                  coverage: none
+                  tools: composer:v2
+            - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+              with:
+                  path: ~/.cache/composer/files
+                  key: composer-${{ runner.os }}-${{ hashFiles('composer.json') }}
+            - name: Validate composer.json
+              run: |
+                  if [ "${{ inputs.strict_composer_publish }}" = "true" ]; then
+                      composer validate --strict
+                  else
+                      composer validate --no-check-publish --strict
+                  fi
+            - run: composer install --no-interaction --prefer-dist --no-progress
+            - name: Lint PHP files
+              run: |
+                  set -euo pipefail
+                  for d in app config database routes tests; do
+                      if [ -d "$d" ]; then
+                          find "$d" -name '*.php' -print0 | xargs -0 -r -n1 php -l
+                      fi
+                  done
+            - run: composer test
+            - name: Check release tag matches manifest and composer.json
+              if: startsWith(github.ref, 'refs/tags/')
+              env:
+                  RELEASE_TAG: ${{ github.ref_name }}
+              run: |
+                  php -r '
+                  $tag = (string) getenv("RELEASE_TAG");
+                  $manifest = json_decode((string) file_get_contents("module.json"), true, 512, JSON_THROW_ON_ERROR);
+                  $composer = json_decode((string) file_get_contents("composer.json"), true, 512, JSON_THROW_ON_ERROR);
+                  $version = (string) ($manifest["version"] ?? "");
+                  if ($tag !== "v" . $version && $tag !== $version) {
+                      fwrite(STDERR, "Tag [{$tag}] and module.json version [{$version}] differ.\n");
+                      exit(1);
+                  }
+                  if (($composer["name"] ?? null) !== ($manifest["composer_package"] ?? null)) {
+                      fwrite(STDERR, "composer.json name and module.json composer_package differ.\n");
+                      exit(1);
+                  }
+                  if (isset($composer["version"]) && (string) $composer["version"] !== $version) {
+                      fwrite(STDERR, "composer.json version and module.json version differ.\n");
+                      exit(1);
+                  }
+                  '
+
+    host:
+        if: ${{ inputs.run_host_tests }}
+        runs-on: ubuntu-24.04
+        timeout-minutes: 20
+        env:
+            APP_ENV: testing
+            APP_KEY: base64:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=
+            DB_CONNECTION: sqlite
+            CACHE_STORE: array
+            SESSION_DRIVER: array
+            QUEUE_CONNECTION: sync
+            MAIL_MAILER: array
+            PULSE_ENABLED: 'false'
+            TELESCOPE_ENABLED: 'false'
+            NIGHTWATCH_ENABLED: 'false'
+            INERTIA_SSR_ENABLED: 'false'
+        steps:
+            - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+              with:
+                  path: extension
+                  persist-credentials: false
+            - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+              with:
+                  repository: yukazakiri/koakademy
+                  ref: ${{ inputs.host_ref }}
+                  path: host
+                  persist-credentials: false
+            - uses: shivammathur/setup-php@f3e473d116dcccaddc5834248c87452386958240 # 2.37.2
+              with:
+                  php-version: ${{ inputs.php_version }}
+                  extensions: mbstring, bcmath, pcntl, intl, gd, zip, sqlite3
+                  coverage: none
+                  tools: composer:v2
+            - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+              with:
+                  node-version: '26.12.1'
+                  cache: npm
+                  cache-dependency-path: host/package-lock.json
+            - name: Replace the bundled copy in the isolated host checkout
+              working-directory: host
+              run: |
+                  cp .env.example .env
+                  rm -rf -- "Modules/${{ inputs.module_name }}"
+                  composer config repositories.package-under-test '{"type":"path","url":"../extension","options":{"symlink":false}}'
+                  if [ "${{ inputs.host_require_dev }}" = "true" ]; then
+                      composer require --dev "${{ inputs.composer_package }}:*@dev" --with-dependencies --no-interaction --prefer-dist
+                  else
+                      composer require "${{ inputs.composer_package }}:*@dev" --with-dependencies --no-interaction --prefer-dist
+                  fi
+                  php artisan modules:validate --all --no-interaction
+            - name: Build browser and SSR assets from the installed package
+              working-directory: host
+              run: |
+                  npm ci
+                  php artisan wayfinder:generate --no-interaction
+                  npm run build
+            - name: Exercise the installed package and its host workflows
+              working-directory: host
+              run: php vendor/bin/pest --configuration=phpunit.extensions.xml ${{ inputs.host_test_paths }}

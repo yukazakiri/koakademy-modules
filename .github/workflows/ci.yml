@@ -32,6 +32,3 @@ jobs:
             - run: composer lint
             - run: composer test
             - run: composer registry-validate
-            - name: Verify signed catalog on master
-              if: github.event_name == 'push' && github.ref == 'refs/heads/master'
-              run: php scripts/verify-registry.php

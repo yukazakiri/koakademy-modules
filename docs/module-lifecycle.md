@@ -3,15 +3,15 @@
 This guide describes what changes at each layer when a module is released or
 updated.
 
-## The four layers
+## The five layers
 
 | Layer | Purpose | How it changes |
 | --- | --- | --- |
-| Module repository | Source code, tests, migrations, and release tags | Maintainer merges code and creates `vX.Y.Z` |
-| Packagist | Public Composer package metadata and release source | Publisher submits the repository and verifies tag synchronization |
-| Registry | Signed Marketplace catalog and legacy Composer metadata | Maintainer reviews, signs, and merges `master` |
-| KoAkademy application | Declared package versions in `composer.json` and `composer.lock` | Application maintainer runs Composer and commits the lockfile |
-| Container/Swarm | Built PHP/JS code and database state | Deployment builds a new image, migrates, and rolls replicas |
+| Module repository | Source code, tests, migrations, and release tags | Maintainer passes `reusable-module-ci.yml` and pushes tag `vX.Y.Z` |
+| Packagist | Public Composer package metadata and release source | Publisher submits repository and verifies tag + commit SHA sync |
+| Registry source (git) | `modules.json` allowlist and unsigned `registry.json` / `packages.json` | `rebuild.yml` opens per-module PRs (`chore/registry-rebuild-<slug>`) |
+| Registry publish artifact (`dist/`) | Signed `registry.json` (`packages_sha256` + Ed25519 signature) | `pages.yml` signs `dist/registry.json` inside `registry-publish` on `master` |
+| KoAkademy application & Swarm | Declared package versions in `composer.json` / `composer.lock` and deployed image | Maintainer runs Composer, commits lockfile, builds image, migrates, rolls replicas |
 
 The Marketplace sits beside these layers. It reads the signed catalog and the
 modules installed in the current application. It can enable or disable an
@@ -20,44 +20,52 @@ application image.
 
 ## Releasing a new module version
 
-1. Develop and test the module in its standalone repository.
-2. Update `module.json` to the new semver version and update migrations,
-   permissions, compatibility requirements, and changelog information.
-3. Create and push the matching tag, for example `v1.2.3`.
-4. Submit the public repository to [Packagist](https://packagist.org/packages/submit) and verify that the exact package name, version, and source commit are visible. Publication and Marketplace approval are separate.
-5. The registry rebuild workflow detects the new tag automatically, either on
-   its daily schedule or via a `module-released` dispatch from the module
-   repository. No manual metadata edit is required; `scripts/rebuild-registry.php`
-   resolves a new tag to its immutable commit, downloads that commit's archive,
-   and recalculates checksums. The manifest version and repository must match
-   the release. Mismatches fail rather than being normalized. Already listed
-   historical releases retain their original archives and metadata.
+1. **Match manifests and pass CI:** Ensure `module.json` and `composer.json`
+   agree on package identity and version, and pass module/host CI via
+   `.github/workflows/reusable-module-ci.yml`.
+2. **Tag and publish to Packagist:** Create and push `vX.Y.Z` matching
+   `module.json`. Submit new repositories to [Packagist](https://packagist.org/packages/submit)
+   with GitHub sync enabled so the package, version, and source commit SHA are
+   available.
+3. **Allowlist and automated rebuild:** New modules first open a PR adding
+   their repository to `modules.json`. Once allowlisted, `registry-dispatch.yml`
+   dispatches `module-released` (and daily `rebuild.yml` acts as a fallback).
+   - `rebuild.yml` polls Packagist and tag CI on `repository_dispatch`, runs
+     `scripts/rebuild-registry.php --module=<repo>` (which verifies Packagist
+     version and `source.reference` commit SHA automatically), and opens an
+     unsigned PR on `chore/registry-rebuild-<slug>`.
+   - First-party (`yukazakiri/*`) rebuild PRs enable auto-merge (`--auto
+     --squash`) once `REGISTRY_BOT_TOKEN` is configured, Packagist is verified,
+     and tag CI passes.
+   - Third-party rebuild PRs stay open for manual maintainer review before
+     merging to `master`.
+4. **Publish-time signing:** Merging to `master` triggers
+   `.github/workflows/pages.yml` in the protected `registry-publish`
+   environment. It signs `dist/registry.json` (with `packages_sha256`),
+   validates and verifies `dist/registry.json`, and deploys `dist/` to GitHub
+   Pages without committing any signature back to git.
 
-6. The workflow opens an unsigned pull request and leaves it untouched while
-   it awaits review. A maintainer reviews the exact `source_ref`, passing module
-   and host CI, the matching Packagist package/version/source commit, migrations, permissions, frontend dependencies, and rollback
-   impact, then signs with the persistent Ed25519 private key and verifies it:
+Maintainer documentation for the core application lives in the `koakademy`
+repository at `docs/src/content/docs/maintainers/module-registry.mdx`.
 
-   ```sh
-   php scripts/sign-registry.php registry.json /secure/registry-private.key registry.json
-   php scripts/validate-registry.php
-   php scripts/verify-registry.php
-   ```
+### Emergency local signing fallback
 
-   Signing also binds the exact `packages.json` bytes through `packages_sha256`.
-   The builder does not check Packagist; verification is a manual review step.
-   The discovery workflow never receives the private key. Push the signed commit
-   with maintainer credentials to trigger PR CI, or manually dispatch Registry CI
-   on the generated branch; `GITHUB_TOKEN` PR creation does not trigger other
-   workflows automatically.
+Under normal operations, signing happens exclusively in the protected
+`registry-publish` environment. In an emergency or air-gapped recovery scenario,
+a signed copy can be generated locally into a separate output file without
+committing signatures to git:
 
-7. Merge to `master`. Registry CI and the Pages workflow validate the signed
-   files before the public catalog is published.
+```sh
+php scripts/sign-registry.php registry.json /secure/registry/registry-private.key /tmp/registry-signed.json packages.json
+php scripts/validate-registry.php /tmp/registry-signed.json packages.json
+php scripts/verify-registry.php /tmp/registry-signed.json registry-public-key.txt packages.json
+```
 
 ## Installing or updating it in KoAkademy
 
 The KoAkademy application owns the version that actually runs. After the
-package release is visible on Packagist and the catalog release is public, update the application repository:
+package release is visible on Packagist and the catalog release is public,
+update the application repository:
 
 ```sh
 composer update koakademy/announcement --with-dependencies
@@ -69,13 +77,7 @@ git push
 
 If the application does not declare the package yet, use
 `composer require koakademy/announcement:^1.1` to add it and generate the
-lockfile. Do not run `composer update` for a package that is not in the
-application’s requirements.
-
-For a first installation, add the package to the application’s Composer
-requirements and commit the generated lockfile. Do not depend on a live
-container resolving arbitrary versions at startup; reproducible images use
-the committed lockfile.
+lockfile.
 
 The application image pipeline then performs the normal Composer install and
 frontend build. Dokploy/Swarm must roll out that new image. After deployment:
@@ -90,30 +92,26 @@ php artisan optimize
 
 Run the migration/cache commands through the deployment’s release/one-off
 container so all Swarm replicas start from the same database and optimized
-configuration. Follow the application’s existing health-check and rollback
-procedure.
+configuration.
 
 ## What existing deployments do
 
 An existing deployment remains on its old module version until all of these
 occur:
 
-1. The standalone module release is published.
-2. The signed registry catalog is updated.
+1. The standalone module release is published to Packagist.
+2. The signed registry catalog is published via Pages.
 3. The KoAkademy application lockfile is updated.
 4. A new application image is built and deployed.
 
 Refreshing the Marketplace page can show the newer catalog version, but it
 does not mutate `vendor/`, rebuild assets, run Composer, or restart Swarm.
-This separation prevents a web request from changing production code without
-review and image provenance.
 
 ## Enabling through the Marketplace
 
 When a module is already installed in the image, the Marketplace can show it
-and an administrator can enable it. If it is disabled, enabling it changes
-application module state; it does not download the package. If the module is
-not installed in the image, the correct order is:
+and an administrator can enable it. If the module is not installed in the
+image:
 
 1. Add the Composer package to the application.
 2. Build and deploy the image.
@@ -121,14 +119,8 @@ not installed in the image, the correct order is:
 4. Open Marketplace and enable the installed module.
 
 For existing installations that already have legacy source-tree modules
-enabled, leave them enabled while planning their package migration. A
-standalone registry release cannot update a duplicate local module until the
-application is deliberately switched to the package.
-
-With the extension SDK, the application rejects duplicate names, aliases, or
-package identities. Remove the bundled copy in the same tested dependency
-migration that installs its packaged replacement. Preserve database tables,
-provider identities, route names, and module status during the move.
+enabled, remove the bundled `Modules/` copy in the same tested dependency
+migration that installs its packaged replacement.
 
 ## Rollback
 

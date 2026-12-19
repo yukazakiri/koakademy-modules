@@ -19,6 +19,7 @@ if (! is_file($packagesPath)) {
     throw new RuntimeException('The matching packages.json is required when signing.');
 }
 $payload['packages_sha256'] = hash_file('sha256', $packagesPath);
+$payload = sortAssociativeKeysRecursively($payload);
 
 $privateKey = base64UrlDecode(trim((string) file_get_contents($privatePath)));
 
@@ -35,6 +36,30 @@ sodium_memzero($privateKey);
 
 if (file_put_contents($outputPath, json_encode($payload, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR).PHP_EOL, LOCK_EX) === false) {
     throw new RuntimeException("Unable to write signed registry [{$outputPath}].");
+}
+
+/**
+ * @param  array<array-key, mixed>  $data
+ * @return array<array-key, mixed>
+ */
+function sortAssociativeKeysRecursively(array $data): array
+{
+    if (array_is_list($data)) {
+        return array_map(
+            static fn (mixed $item): mixed => is_array($item) ? sortAssociativeKeysRecursively($item) : $item,
+            $data,
+        );
+    }
+
+    ksort($data);
+
+    foreach ($data as $key => $value) {
+        if (is_array($value)) {
+            $data[$key] = sortAssociativeKeysRecursively($value);
+        }
+    }
+
+    return $data;
 }
 
 function base64UrlEncode(string $value): string
