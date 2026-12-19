@@ -73,8 +73,11 @@ jobs:
             - run: composer install --no-interaction --prefer-dist --no-progress
             - name: Lint PHP files
               run: |
+                  set -euo pipefail
                   for d in app config database routes tests; do
-                      [ -d "$d" ] && find "$d" -name '*.php' -print0 | xargs -0 -r -n1 php -l
+                      if [ -d "$d" ]; then
+                          find "$d" -name '*.php' -print0 | xargs -0 -r -n1 php -l
+                      fi
                   done
             - run: composer test
             - name: Check release tag matches manifest and composer.json

@@ -52,6 +52,14 @@ jobs:
                   with open('modules.json', 'r', encoding='utf-8') as f:
                       config = json.load(f)
 
+                  existing_by_repo = {}
+                  if os.path.isfile('registry.json'):
+                      with open('registry.json', 'r', encoding='utf-8') as rf:
+                          registry = json.load(rf)
+                      for mod in registry.get('modules', []):
+                          if isinstance(mod, dict) and isinstance(mod.get('repository'), str):
+                              existing_by_repo[normalize(mod['repository']).lower()] = mod
+
                   event_name = os.environ.get('EVENT_NAME', '')
                   filter_raw = ''
                   if event_name == 'repository_dispatch':
@@ -81,6 +89,12 @@ jobs:
                               repo_name.lower(),
                               slug,
                           }
+                          existing = existing_by_repo.get(repo_url.lower())
+                          if isinstance(existing, dict):
+                              for field in ('alias', 'name', 'composer_package'):
+                                  val = existing.get(field)
+                                  if isinstance(val, str) and val:
+                                      candidates.add(val.lower())
                           if filter_lower not in candidates:
                               continue
 

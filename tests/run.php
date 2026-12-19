@@ -423,6 +423,53 @@ $tests['publish-time dist signing validates, verifies, keeps source unsigned, an
     must($status !== 0 && str_contains($output, 'Composer index'), $output);
 };
 
+$tests['signed dist registry verifies even after associative JSON keys are reordered, and still rejects value tampering'] = function (): void {
+    $reverseAssoc = static function (array $data) use (&$reverseAssoc): array {
+        if (array_is_list($data)) {
+            return array_map(
+                static fn (mixed $item): mixed => is_array($item) ? $reverseAssoc($item) : $item,
+                $data,
+            );
+        }
+
+        krsort($data);
+        foreach ($data as $key => $value) {
+            if (is_array($value)) {
+                $data[$key] = $reverseAssoc($value);
+            }
+        }
+
+        return $data;
+    };
+
+    $directory = workspace(true);
+    signingKeys($directory);
+    mkdir($directory.'/dist', 0700);
+    copy($directory.'/packages.json', $directory.'/dist/packages.json');
+
+    [$status, $output] = execute('sign-registry.php', [
+        $directory.'/registry.json',
+        $directory.'/private.key',
+        $directory.'/dist/registry.json',
+        $directory.'/dist/packages.json',
+    ]);
+    must($status === 0, $output);
+
+    $signed = readJson($directory.'/dist/registry.json');
+    $reordered = $reverseAssoc($signed);
+    jsonFile($directory.'/dist/registry.json', $reordered);
+
+    [$status, $output] = execute('verify-registry.php', [$directory.'/dist/registry.json', $directory.'/public.key', $directory.'/dist/packages.json']);
+    must($status === 0, 'Key-reordered dist/registry.json failed verification: '.$output);
+
+    $tampered = $reordered;
+    $tampered['modules'][0]['description'] = 'Tampered description';
+    jsonFile($directory.'/dist/registry.json', $tampered);
+
+    [$status, $output] = execute('verify-registry.php', [$directory.'/dist/registry.json', $directory.'/public.key', $directory.'/dist/packages.json']);
+    must($status !== 0 && stripos($output, 'signature') !== false, 'Tampered key-reordered dist/registry.json was accepted: '.$output);
+};
+
 $tests['rebuild verifies Packagist version and commit SHA and emits summary JSON'] = function (): void {
     $directory = workspace();
     $fixture = fixture($directory);
