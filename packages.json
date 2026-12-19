@@ -1577,6 +1577,53 @@
             }
         },
         "koakademy/online-resources": {
+            "1.4.0": {
+                "name": "koakademy/online-resources",
+                "version": "1.4.0",
+                "type": "library",
+                "dist": {
+                    "type": "zip",
+                    "url": "https://github.com/yukazakiri/koakademy-module-online-resources/archive/718a5315023a4c054302fa5773a280b42cbe3755.zip",
+                    "shasum": "75f86e0ff92fc7eac3cc10f92ad69fa6bf2dd4ce"
+                },
+                "source": {
+                    "type": "git",
+                    "url": "https://github.com/yukazakiri/koakademy-module-online-resources.git",
+                    "reference": "718a5315023a4c054302fa5773a280b42cbe3755"
+                },
+                "require": {
+                    "php": ">=8.5 <8.6",
+                    "endroid/qr-code": "^6.0",
+                    "inertiajs/inertia-laravel": "^3.0",
+                    "laravel/framework": "^13.0",
+                    "nwidart/laravel-modules": "^13.0",
+                    "spatie/laravel-pdf": "^2.2"
+                },
+                "autoload": {
+                    "psr-4": {
+                        "Modules\\OnlineResources\\": "app/",
+                        "Modules\\OnlineResources\\Database\\Factories\\": "database/factories/",
+                        "Modules\\OnlineResources\\Database\\Seeders\\": "database/seeders/"
+                    }
+                },
+                "extra": {
+                    "laravel": {
+                        "providers": [
+                            "Modules\\OnlineResources\\Providers\\OnlineResourcesServiceProvider"
+                        ]
+                    }
+                },
+                "description": "Categorized online resources and permanent QR code quick-access hub for KoAkademy schools, classes, and student portals.",
+                "license": "AGPL-3.0-or-later",
+                "authors": [
+                    {
+                        "name": "KoAkademy contributors"
+                    }
+                ],
+                "suggest": {
+                    "laravel/mcp": "^1.0"
+                }
+            },
             "1.3.0": {
                 "name": "koakademy/online-resources",
                 "version": "1.3.0",
